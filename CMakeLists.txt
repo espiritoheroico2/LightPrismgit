@@ -19,6 +19,7 @@ add_library(LightPrism STATIC
     src/Shadow/Csm.cpp
     src/Ibl/Ibl.cpp
     src/Post/Ssao.cpp
+    src/Post/Gtao.cpp
     src/Rt/Bvh.cpp
     src/Rt/Transfer.cpp
     src/Rt/ProbeGrid.cpp

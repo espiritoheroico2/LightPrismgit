@@ -1,6 +1,7 @@
 // Travessia do BVH (espelha include/LightPrism/Rt/Bvh.hpp + src/Rt/Bvh.cpp). Funciona em compute/pixel shader SEM DXR:
 // serve a GPUs sem ray tracing por hardware (mobile, low end). Com DXR, a engine pode trocar por TraceRay mantendo as
-// funções de efeito de RtEffects.hlsli. NÃO COMPILADO (sem dxc no ambiente de desenvolvimento): validar na engine.
+// funções de efeito de RtEffects.hlsli. NÃO COMPILADO por nenhum alvo desta biblioteca. A engine tem cópia própria da
+// travessia em assets/shaders/hlsl/rt_lightprism.hlsl (ver docs/RAYTRACING.md, seção 4).
 //
 // Bindings esperados (a engine escolhe registradores):
 //   StructuredBuffer<BvhNode> g_BvhNodes;   // Bvh::Nodes()            (32 B/nó)
@@ -8,7 +9,7 @@
 #ifndef LP_RT_BVH_HLSLI
 #define LP_RT_BVH_HLSLI
 
-#define LP_BVH_STACK 64
+#define LP_BVH_STACK 128   // mesma profundidade maxima da travessia C++ (kStackSize em Bvh.cpp)
 
 struct BvhNode {
     float3 bmin; uint leftOrFirst;   // interno: filho esquerdo (direito = +1); folha: primeiro triângulo

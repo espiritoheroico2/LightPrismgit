@@ -176,12 +176,16 @@ static void TestAdaptiveBudget() {
     PopulateDemoLights(re.lights, 200, 20, 0.25f);
     for (int i = 0; i < 4; ++i) re.Frame(&s);
     const uint64_t busy = re.cs.AllocatedBytes();
+    const uint32_t busyBudget = re.cs.Grid().maxIndices;
     LightingSystem fewer;
     re.lights = std::move(fewer);
     PopulateDemoLights(re.lights, 4, 0, 0.25f);
     for (int i = 0; i < 20; ++i) re.Frame(&s);
-    std::printf("  ... com poucas luzes: %llu KiB -> %llu KiB\n", (unsigned long long)(busy / 1024), (unsigned long long)(re.cs.AllocatedBytes() / 1024));
-    CHECK(re.cs.AllocatedBytes() < busy);
+    std::printf("  ... com poucas luzes: orcamento %u -> %u indices | alocado %llu KiB (high-water, buffers so crescem)\n",
+                busyBudget, re.cs.Grid().maxIndices, (unsigned long long)(busy / 1024));
+    // O orçamento de índices é o que encolhe; os buffers ficam no maior tamanho já usado (evita recriar recursos no D3D12).
+    CHECK(re.cs.Grid().maxIndices < busyBudget);
+    CHECK(re.cs.AllocatedBytes() >= busy);
     CHECK(!s.overflow);
 }
 

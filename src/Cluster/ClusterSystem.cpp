@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
 #include <utility>
 
 #include "LightPrism/Util.hpp"
@@ -57,6 +58,9 @@ struct ClusterSystem::Impl {
 
     // Stats do modo CPU (imediatos)
     ClusterStats cpuStats{};
+    // Verdadeiro quando o ultimo Execute GPU veio sem luzes locais (fast-path): nao ha copia Stats->readback nesse quadro,
+    // entao o readback teria o valor antigo. Sem esta flag o ajuste adaptativo nunca veria a cena vazia e nao encolheria.
+    bool gpuStatsEmpty = false;
     ClusterCullResult cpuResult; // reaproveitado entre frames
 
     void ResetDevice(const IGraphicsDevice* dev) {
@@ -109,15 +113,21 @@ struct ClusterSystem::Impl {
             if (!gridCB || !viewCB || !stats || !readback) return false;
             bindingsDirty = true;
         }
-        if (allocClusters != clusters || allocMaxIndices != grid.maxIndices || !counts) {
-            const uint32_t groups = DivUp(clusters, kClusterScanGroupSize);
-            counts = Make(dev, BufferKind::StructuredRW, clusters, 4, "LP_ClusterCounts");
+        // So cresce: com duas vistas de tamanhos diferentes no mesmo quadro (Scene e Game do editor), o numero de
+        // clusters alterna a cada vista. Antes isso recriava os 4 buffers (varios MB) duas vezes por quadro; no D3D12
+        // criar/liberar recurso custa caro (medido: ~7,7 ms de CPU por quadro so aqui; no Vulkan, ~0,6 ms).
+        // Buffers maiores que o grid sao seguros: os shaders usam Grid.clusterCount/maxIndices do constant buffer.
+        if (allocClusters < clusters || allocMaxIndices < grid.maxIndices || !counts) {
+            const uint32_t capClusters = std::max(allocClusters, clusters);
+            const uint32_t capIndices = std::max(allocMaxIndices, grid.maxIndices);
+            const uint32_t groups = DivUp(capClusters, kClusterScanGroupSize);
+            counts = Make(dev, BufferKind::StructuredRW, capClusters, 4, "LP_ClusterCounts");
             groupSums = Make(dev, BufferKind::StructuredRW, groups, 4, "LP_ClusterGroupSums");
-            lightGrid = Make(dev, BufferKind::StructuredRW, clusters, sizeof(ClusterCell), "LP_LightGrid");
-            lightIndex = Make(dev, BufferKind::StructuredRW, grid.maxIndices, 4, "LP_LightIndexList");
+            lightGrid = Make(dev, BufferKind::StructuredRW, capClusters, sizeof(ClusterCell), "LP_LightGrid");
+            lightIndex = Make(dev, BufferKind::StructuredRW, capIndices, 4, "LP_LightIndexList");
             if (!counts || !groupSums || !lightGrid || !lightIndex) return false;
-            allocClusters = clusters;
-            allocMaxIndices = grid.maxIndices;
+            allocClusters = capClusters;
+            allocMaxIndices = capIndices;
             zeroGridUploaded = false;
             bindingsDirty = true;
         }
@@ -132,8 +142,13 @@ struct ClusterSystem::Impl {
         return true;
     }
 
+    // Chave da vista: tamanho da tela. Scene e Game do editor alternam tamanhos no mesmo quadro, entao o orcamento e as
+    // estatisticas sao guardados por vista (senao a vista A ajusta o orcamento com dados da vista B).
+    static uint64_t ViewKey(const ClusterCamera& c) { return (uint64_t(c.screenWidth) << 32) | uint64_t(c.screenHeight); }
+
     void UpdateGrid(const ClusterCamera& cam, uint32_t np, uint32_t ns) {
         if (!haveGrid || !SameCamera(cam, lastCamera)) {
+            budgetOverride = viewBudgets[ViewKey(cam)];   // orcamento aprendido para ESTA vista (0 = padrao)
             ClusterGridDesc d;
             d.screenWidth = cam.screenWidth; d.screenHeight = cam.screenHeight;
             d.tileSizePx = desc.tileSizePx; d.zSlices = desc.zSlices;
@@ -146,7 +161,8 @@ struct ClusterSystem::Impl {
             aabbs.clear(); // reconstruído sob demanda no modo CPU
             lastCamera = cam;
             haveGrid = true;
-            zeroGridUploaded = false;
+            // Nao zera zeroGridUploaded aqui: o LightGrid zerado continua valido para qualquer grid que caiba nele
+            // (ver o fast-path sem luzes em RunGpu). Antes, cada troca de vista reenviava MBs de zeros.
         }
         grid.numPointLights = np;
         grid.numSpotLights = ns;
@@ -154,10 +170,16 @@ struct ClusterSystem::Impl {
 
     uint32_t budgetOverride = 0;   // maxIndices escolhido pelo ajuste adaptativo (0 = padrão)
     uint32_t calmFrames = 0;
+    std::unordered_map<uint64_t, uint32_t> viewBudgets;   // budgetOverride por vista (ViewKey)
+    uint64_t lastViewKey = 0;                             // vista que gerou as estatisticas do ultimo Execute
+    bool haveLastView = false;
 
     // Chamado no começo de Execute, depois de UpdateGrid: ajusta grid.maxIndices com base nas estatísticas do frame anterior.
-    void AdaptBudget(const ClusterSystem& self) {
-        if (!desc.adaptiveIndexBudget || !haveGrid) return;
+    // As estatisticas so valem para a mesma vista: se a vista mudou desde o ultimo Execute, elas sao de outra tela e nao entram.
+    void AdaptBudget(const ClusterSystem& self, uint64_t key) {
+        const bool statsSameView = haveLastView && lastViewKey == key;
+        lastViewKey = key; haveLastView = true;
+        if (!statsSameView || !desc.adaptiveIndexBudget || !haveGrid) return;
         ClusterStats st;
         if (!self.ReadbackStats(st) || !st.valid) return;
         const uint32_t clusters = ClusterCount(grid);
@@ -175,7 +197,7 @@ struct ClusterSystem::Impl {
         } else {
             calmFrames = 0;
         }
-        if (target != grid.maxIndices) { grid.maxIndices = uint32_t(target); budgetOverride = grid.maxIndices; }
+        if (target != grid.maxIndices) { grid.maxIndices = uint32_t(target); budgetOverride = grid.maxIndices; viewBudgets[key] = budgetOverride; }
     }
 
     bool Fail(const std::string& msg) { lastError = msg; return false; }
@@ -259,7 +281,10 @@ struct ClusterSystem::Impl {
 
         // Fast-path: cena sem luzes locais (apenas luz direcional/ambiente) -> pula os 5 dispatches de compute.
         if (total == 0) {
-            if (!zeroGridUploaded || zeroGridClusters != clusters) {
+            gpuStatsEmpty = true;
+            // Ja zerado com capacidade suficiente: nada a enviar (o LightGrid so e escrito pela GPU no caminho com luzes,
+            // que desliga zeroGridUploaded).
+            if (!zeroGridUploaded || zeroGridClusters < clusters) {
                 cpuResult.cells.assign(clusters, ClusterCell{0u, 0u});
                 if (!lightGrid->Update(cpuResult.cells.data(), uint64_t(clusters) * sizeof(ClusterCell)))
                     return Fail("falha ao zerar LightGrid");
@@ -271,6 +296,7 @@ struct ClusterSystem::Impl {
             return true;
         }
         zeroGridUploaded = false;
+        gpuStatsEmpty = false;
 
         if (!viewCB->Update(&cam.view, sizeof(Mat4)))
             return Fail("falha ao atualizar viewCB de cluster");
@@ -343,7 +369,7 @@ bool ClusterSystem::Execute(IGraphicsDevice& dev, const LightingSystem& lights, 
     }
 
     s.UpdateGrid(cam, view.pointCount, view.spotCount);
-    s.AdaptBudget(*this);
+    s.AdaptBudget(*this, Impl::ViewKey(cam));
     if (!s.EnsureBuffers(dev, view.pointCount + view.spotCount)) return s.Fail("falha ao criar buffers de cluster");
 
     return s.active == ClusterMode::Gpu ? s.RunGpu(dev, lights, view, cam) : s.RunCpu(dev, view, cam);
@@ -373,6 +399,11 @@ bool ClusterSystem::ReadbackStats(ClusterStats& out) const {
     if (s.active == ClusterMode::Cpu) {
         out = s.cpuStats;
         return out.valid;
+    }
+    if (s.gpuStatsEmpty) {   // cena sem luzes locais no ultimo quadro: 0 indices pedidos, sem overflow
+        out.valid = true;
+        out.maxIndices = s.grid.maxIndices;
+        return true;
     }
     if (!s.readback) return false;
     uint32_t v = 0;

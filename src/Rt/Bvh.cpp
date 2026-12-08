@@ -368,6 +368,95 @@ bool Bvh::Occluded(const Ray& r, TraversalStats* st) const {
     }
 }
 
+FlatBvh ExportFlat(const Bvh& bvh) {
+    FlatBvh f;
+    f.nodes = bvh.Nodes();
+    f.triIndex = bvh.LeafOrderIndices();
+    const auto& tris = bvh.LeafOrderTriangles();
+    f.verts.reserve(tris.size() * 9);
+    for (const Triangle& t : tris) {
+        const float v[9] = {t.v0.x, t.v0.y, t.v0.z, t.v1.x, t.v1.y, t.v1.z, t.v2.x, t.v2.y, t.v2.z};
+        f.verts.insert(f.verts.end(), v, v + 9);
+    }
+    return f;
+}
+
+namespace {
+inline Triangle FlatTri(const FlatBvh& f, uint32_t i) {
+    const float* p = &f.verts[size_t(i) * 9];
+    return {Vec3{p[0], p[1], p[2]}, Vec3{p[3], p[4], p[5]}, Vec3{p[6], p[7], p[8]}};
+}
+} // namespace
+
+bool IntersectFlat(const FlatBvh& f, const Ray& r, Hit& hit, TraversalStats* st) {
+    if (f.nodes.empty()) return false;
+    const Vec3 inv = Inv(r.dir);
+    float tMax = r.tMax;
+    bool found = false;
+    uint32_t stack[kStackSize]; float stackT[kStackSize]; uint32_t sp = 0;
+    if (st) ++st->rays;
+    if (SlabNear(f.nodes[0], r.origin, inv, r.tMin, tMax) > tMax) return false;
+    uint32_t cur = 0;
+    for (;;) {
+        const BvhNode& n = f.nodes[cur];
+        if (st) ++st->nodesVisited;
+        if (n.count > 0) {
+            for (uint32_t i = 0; i < n.count; ++i) {
+                float t, u, v;
+                if (st) ++st->triTests;
+                if (IntersectTriangle(FlatTri(f, n.leftOrFirst + i), r, tMax, t, u, v)) {
+                    tMax = t; found = true; hit = {t, u, v, f.triIndex[n.leftOrFirst + i]};
+                }
+            }
+        } else {
+            const uint32_t c0 = n.leftOrFirst, c1 = c0 + 1;
+            const float ta = SlabNear(f.nodes[c0], r.origin, inv, r.tMin, tMax);
+            const float tb = SlabNear(f.nodes[c1], r.origin, inv, r.tMin, tMax);
+            const bool ha = ta <= tMax, hb = tb <= tMax;
+            if (ha && hb) {
+                const bool aFirst = ta <= tb;
+                stack[sp] = aFirst ? c1 : c0; stackT[sp] = aFirst ? tb : ta; ++sp;
+                cur = aFirst ? c0 : c1;
+                continue;
+            }
+            if (ha || hb) { cur = ha ? c0 : c1; continue; }
+        }
+        for (;;) {
+            if (sp == 0) return found;
+            --sp;
+            if (stackT[sp] <= tMax) { cur = stack[sp]; break; }
+        }
+    }
+}
+
+bool OccludedFlat(const FlatBvh& f, const Ray& r, TraversalStats* st) {
+    if (f.nodes.empty()) return false;
+    const Vec3 inv = Inv(r.dir);
+    uint32_t stack[kStackSize]; uint32_t sp = 0;
+    if (st) ++st->rays;
+    if (SlabNear(f.nodes[0], r.origin, inv, r.tMin, r.tMax) > r.tMax) return false;
+    uint32_t cur = 0;
+    for (;;) {
+        const BvhNode& n = f.nodes[cur];
+        if (st) ++st->nodesVisited;
+        if (n.count > 0) {
+            for (uint32_t i = 0; i < n.count; ++i) {
+                float t, u, v;
+                if (st) ++st->triTests;
+                if (IntersectTriangle(FlatTri(f, n.leftOrFirst + i), r, r.tMax, t, u, v)) return true;
+            }
+        } else {
+            const uint32_t c0 = n.leftOrFirst, c1 = c0 + 1;
+            const bool ha = SlabNear(f.nodes[c0], r.origin, inv, r.tMin, r.tMax) <= r.tMax;
+            const bool hb = SlabNear(f.nodes[c1], r.origin, inv, r.tMin, r.tMax) <= r.tMax;
+            if (ha && hb) { stack[sp++] = c1; cur = c0; continue; }
+            if (ha || hb) { cur = ha ? c0 : c1; continue; }
+        }
+        if (sp == 0) return false;
+        cur = stack[--sp];
+    }
+}
+
 float Bvh::SahCost() const {
     if (m_nodes.empty()) return 0.0f;
     const auto area = [](const BvhNode& n) {

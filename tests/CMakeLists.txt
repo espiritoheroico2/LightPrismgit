@@ -24,6 +24,8 @@ endfunction()
 # ---------------------------------------------------------------------------
 lp_add_test(lp_tests test_main.cpp)
 lp_add_test(lp_cluster_tests test_cluster.cpp)
+lp_add_test(lp_bvh_flat_tests test_bvh_flat.cpp)
+lp_add_test(lp_probe_grid_tests test_probe_grid.cpp)
 
 # ---------------------------------------------------------------------------
 # Testes que também precisam do renderizador por software.
@@ -34,6 +36,7 @@ if(TARGET LightPrismSoft)
     lp_add_test(lp_shadow_tests         test_shadow.cpp         LINK LightPrism::Soft DEFS LP_TEST_OUTPUT_DIR="${LP_TEST_OUTPUT_DIR}")
     lp_add_test(lp_ibl_tests            test_ibl.cpp            LINK LightPrism::Soft DEFS LP_SHADER_DIR="${CMAKE_SOURCE_DIR}/shaders")
     lp_add_test(lp_ssao_tests           test_ssao.cpp           LINK LightPrism::Soft DEFS LP_TEST_OUTPUT_DIR="${LP_TEST_OUTPUT_DIR}")
+    lp_add_test(lp_gtao_tests           test_gtao.cpp           LINK LightPrism::Soft DEFS LP_TEST_OUTPUT_DIR="${LP_TEST_OUTPUT_DIR}")
     lp_add_test(lp_opt_tests            test_opt.cpp            LINK LightPrism::Soft)
     lp_add_test(lp_rt_tests             test_rt.cpp             LINK LightPrism::Soft DEFS LP_TEST_OUTPUT_DIR="${LP_TEST_OUTPUT_DIR}")
     lp_add_test(lp_phase6_tests         test_phase6.cpp         LINK LightPrism::Soft DEFS LP_TEST_OUTPUT_DIR="${LP_TEST_OUTPUT_DIR}")

@@ -8,7 +8,7 @@ Medições: renderizador por software, 1 thread, Release. O HLSL **não foi comp
 | **VSM** | `Shadow/Vsm.hpp`, `shaders/Common/Vsm.hlsli` | sombra suave com 1 amostra/pixel (sem PCF de N taps) | RG16F: 4 B/texel (4 MiB por cascata 1024²) |
 | **SDF** | `Sdf/Sdf.hpp`, `shaders/Sdf/SdfShadow.hlsli` | penumbra física com 1 raio, independe do nº de objetos | 702 KiB (28×8×48 m a 25 cm, int8) |
 | **Neblina** | `Volumetric/Fog.hpp`, `shaders/Volumetric/FogScatter.compute.hlsl` | espalhamento, raios de luz, atenuação por distância | 900 KiB (80×45×32 froxels RGBA16F) |
-| **Probes de GI** | `Rt/ProbeGrid.hpp`, `src/Rt/ProbeGrid.cpp`, `shaders/Rt/ProbeGrid.hlsli` | luz de céu + cor rebatida (difusa), dinâmica | 83 KiB para 728 probes de 2 m (FP16) |
+| **Probes de GI** | `Rt/ProbeGrid.hpp`, `src/Rt/ProbeGrid.cpp`, `shaders/Rt/ProbeGrid.hlsli` | luz de céu + cor rebatida (difusa), dinâmica | 320 B por probe: 640 KiB para 2048 probes (`PackGpu`, SH9 + mapa 8×8 de distâncias em FP16) |
 
 ## 1. VSM (Variance Shadow Maps)
 O mapa guarda `E[d]` e `E[d²]`. Como são momentos, podem ser filtrados (blur separável, mip, bilinear), e a desigualdade de Chebyshev dá a fração iluminada:
@@ -51,14 +51,14 @@ O pixel faz uma leitura trilinear: `cor = cor·T + L`. Fase de Henyey–Greenste
 
 ## 4. Probes de GI (DDGI simplificado)
 Grade regular; cada probe lança `raysPerProbe` raios (Fibonacci com rotação aleatória por quadro), acerta o BVH ou o céu, sombreia o ponto de acerto (sol + indireto da própria grade = multi-bounce) e guarda a **irradiância SH9 convoluída**. Mistura com histerese; `Update(budget)` em round-robin.
-Recepção: 8 probes × peso trilinear × face × **visibilidade** (momentos de distância num mapa octaédrico 4×4 com pesos cos³², Chebyshev).
+Recepção: 8 probes × peso trilinear × face × **visibilidade** (momentos de distância num mapa octaédrico 8×8 com pesos cos¹²⁸ e leitura bilinear, Chebyshev).
 - Probes em espaço livre vs verdade (4096 raios): erro **2,5 % (1 quadro) → 1,3 % (8) → 0,6 % (64)** com 64 raios/probe/quadro.
 - Entre probes (2 m): 0,8 % com visibilidade, 1,5 % só trilinear.
 - **Vazamento por parede fina:** 0,418 (só trilinear) → **0,0005** com visibilidade (verdade 0). Dois achados do teste: 8 octantes eram grossos demais; e o lóbulo cos⁸ borrava a distância (margem de 10 cm) — com cos³² o vazamento some (um deslocamento extra da média em ½σ foi testado e **não** era necessário; removido).
 - Orçamento: 4 quadros de 1/4 dos probes cobrem todos (11 648 raios por quadro em vez de 46 592).
 - Objeto movido: `InvalidateRegion` (raio configurável) re-converge mais rápido: erro 0,036 vs 0,091 após 3 quadros só com histerese.
 - Consulta por pixel ~400× mais barata que 4096 raios (0,42 µs vs 181 µs).
-- **Limitação clara:** é GI de baixa frequência. A verdade mostra escurecimento de contato sob as esferas que os probes de 2 m **não** reproduzem: combine com SSAO/RT-AO (Fase 4/5). Probes dentro de geometria não são realocados (o visibilidade os descarta).
+- **Limitação clara:** é GI de baixa frequência. A verdade mostra escurecimento de contato sob as esferas que os probes de 2 m **não** reproduzem: combine com SSAO/RT-AO (Fase 4/5). Com `classify = true`, o probe dentro de geometria sai pelo lado livre mais perto ou é desligado; sem isso, a visibilidade o descarta.
 
 ![GI](images/gi_sheet.png)
 
@@ -75,7 +75,7 @@ Recepção: 8 probes × peso trilinear × face × **visibilidade** (momentos de 
 - VSM: vazamento residual com oclusores sobrepostos e `bleedReduction` não é de graça; PCF segue melhor para sombras muito nítidas.
 - SDF: o volume é uniforme (sem cascatas); cenas grandes precisam de várias cascatas ou de brick maps; o campo de planos infinitos fica truncado.
 - Neblina: sem reprojeção temporal nem jitter (o ganho de qualidade com poucos slices vem daí na prática); densidade espacialmente homogênea ou só por altura.
-- Probes: sem realocação de probes dentro de geometria, sem múltiplas cascatas de grade.
+- Probes: sem múltiplas cascatas de grade.
 
 ## Validação por mutação
 24 mutações injetadas à mão (VSM, SDF, neblina, probes): **19 pegas**. A primeira rodada deixou 11 sobreviventes; 5 eram lacunas de teste e foram fechadas

@@ -66,6 +66,22 @@ inline float RtSunVisibility(const Bvh& bvh, const Vec3& pos, const Vec3& n, con
     return float(vis) / float(c.samples);
 }
 
+// Visibilidade [0,1] de uma luz local (ponto/spot) com saida antecipada (any-hit Occluded) e limite por alcance.
+inline float RtLocalVisibility(const Bvh& bvh, const Vec3& pos, const Vec3& n, const Vec3& lightPos, float maxDistance,
+                               float bias = 2e-3f, TraversalStats* st = nullptr) {
+    const Vec3 toLight = lightPos - pos;
+    const float dist2 = Dot(toLight, toLight);
+    if (dist2 <= bias * bias || dist2 > maxDistance * maxDistance) return 1.0f;
+    const float dist = std::sqrt(dist2);
+    const Vec3 dir = toLight * (1.0f / dist);
+    if (Dot(n, dir) <= 0.0f) return 0.0f;
+    Ray r;
+    r.origin = pos + n * bias;
+    r.dir = dir;
+    r.tMax = dist - bias;
+    return bvh.Occluded(r, st) ? 0.0f : 1.0f;
+}
+
 // AO com o MESMO estimador da referência do SSAO: raios ponderados por cosseno, oclusão linear 1 - t/radius.
 inline float RtAmbientOcclusion(const Bvh& bvh, const Vec3& pos, const Vec3& n, const RtAoConfig& c, uint32_t pixelIndex = 0,
                                 TraversalStats* st = nullptr) {

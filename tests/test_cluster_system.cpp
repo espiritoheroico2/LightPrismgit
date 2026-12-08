@@ -153,13 +153,16 @@ static void TestZeroLightsSkipsPrep() {
     Rig rig({}, 0, 0);
     ClusterSystem cs(Desc());
     CHECK(cs.Execute(*rig.dev, rig.lights, *rig.view, rig.cam));
-    size_t dispatches = 0;
-    for (const NullCommand& c : GetNullCommandLog(*rig.dev)->commands)
-        if (c.type == NullCommand::Type::Dispatch) {
-            ++dispatches;
-            CHECK(c.pipeline != "LP_ClusterLightPrep");
-        }
-    CHECK(dispatches == 4);
+    // Fast-path sem luzes locais: nenhum dispatch de compute (nem Prep, nem cull/scan/fill) e nenhuma copia de Stats.
+    size_t dispatches = 0, copies = 0;
+    for (const NullCommand& c : GetNullCommandLog(*rig.dev)->commands) {
+        if (c.type == NullCommand::Type::Dispatch) ++dispatches;
+        if (c.type == NullCommand::Type::Copy) ++copies;
+    }
+    CHECK(dispatches == 0);
+    CHECK(copies == 0);
+    ClusterStats st;
+    CHECK(cs.ReadbackStats(st) && st.valid && st.requestedIndices == 0 && !st.overflow);
 }
 
 static void TestStatsReadback() {

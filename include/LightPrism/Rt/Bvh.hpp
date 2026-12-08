@@ -5,7 +5,7 @@
 //   - nós de 32 bytes, filhos ADJACENTES (um índice por nó interno), folhas com até 4 triângulos;
 //   - dois construtores: SAH binned (melhor traversal; geometria estática) e LBVH de Karras com códigos de Morton
 //     (construção O(n log n) paralelizável, ideal para geometria dinâmica);
-//   - travessia ordenada (filho mais próximo primeiro), pilha de 64 entradas, poda por `tMax`;
+//   - travessia ordenada (filho mais próximo primeiro), pilha de 128 entradas, poda por `tMax`;
 //   - LIMITE DE DISTÂNCIA: `Ray::tMax` poda subárvores inteiras; para AO e sombras de contato custa uma fração de um raio infinito;
 //   - Refit (recalcula caixas, mesma topologia) para malhas deformadas/movidas.
 // O mesmo layout de nó vai para um StructuredBuffer na GPU (shaders/Rt/Bvh.hlsli).
@@ -97,6 +97,21 @@ private:
     Aabb m_bounds;
     uint32_t m_depth = 0;
 };
+
+// Layout plano para GPU (compute shader sem DXR/ray query): só arrays de POD, sem ponteiros.
+//   nodes   : BvhNode[] (32 B; mesmo layout de shaders/Rt/Bvh.hlsli)
+//   verts   : 9 floats por triângulo (v0,v1,v2), na ORDEM DAS FOLHAS (índice = leftOrFirst + i)
+//   triIndex: posição de folha -> índice original do triângulo (buffer opcional na GPU para recuperar o id)
+struct FlatBvh {
+    std::vector<BvhNode> nodes;
+    std::vector<float> verts;
+    std::vector<uint32_t> triIndex;
+    bool Empty() const { return nodes.empty(); }
+};
+FlatBvh ExportFlat(const Bvh& bvh);
+// Travessia sobre o layout plano (a mesma lógica que o shader executa). Mesma semântica de Bvh::Intersect/Occluded.
+bool IntersectFlat(const FlatBvh& f, const Ray& r, Hit& hit, TraversalStats* st = nullptr);
+bool OccludedFlat(const FlatBvh& f, const Ray& r, TraversalStats* st = nullptr);
 
 // Referência O(n) para testes.
 bool IntersectBruteForce(const std::vector<Triangle>& tris, const Ray& r, Hit& hit);

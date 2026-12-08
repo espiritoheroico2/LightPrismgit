@@ -1,5 +1,5 @@
 // Sombra do sol e AO por ray tracing com limite de distância (espelha include/LightPrism/Rt/RtEffects.hpp).
-// NÃO COMPILADO — validar na engine. Requer Bvh.hlsli.
+// Não compilado por nenhum alvo desta biblioteca (a engine usa cópias próprias: docs/RAYTRACING.md, seção 4). Requer Bvh.hlsli.
 #ifndef LP_RT_EFFECTS_HLSLI
 #define LP_RT_EFFECTS_HLSLI
 #include "Bvh.hlsli"

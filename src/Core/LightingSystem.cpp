@@ -18,11 +18,12 @@ struct Ranked { float priority; T gpu; };
 
 constexpr float kMinSpotRange = 1e-4f;
 
-PointLightGPU ToGpu(const PointLightDesc& d, float cutoff) {
+// `exposure` e a pre-exposicao do quadro: o raio de corte usa a intensidade ja exposta, senao a luz some na borda dos clusters.
+PointLightGPU ToGpu(const PointLightDesc& d, float cutoff, float exposure = 1.0f) {
     PointLightGPU g{};
     g.position = d.position;
     g.radius = std::max(d.radius, 1e-3f);
-    g.cullRadius = cutoff > 0.0f ? std::max(AutoLightRadius(g.radius, MaxComponent(d.color) * d.intensity, cutoff), 1e-3f) : 0.0f;
+    g.cullRadius = cutoff > 0.0f ? std::max(AutoLightRadius(g.radius, MaxComponent(d.color) * d.intensity * exposure, cutoff), 1e-3f) : 0.0f;
     g.color = d.color;
     g.intensity = d.intensity;
     g.flags = d.flags;
@@ -50,10 +51,13 @@ SpotLightGPU ToGpu(const SpotLightDesc& d) {
     return g;
 }
 
+// Prioridade de uma luz para o orcamento: quanto mais forte e mais perto da camera, maior. Entrada NaN/infinita
+// (posicao ou intensidade vindas do ECS) vira prioridade 0, para nao quebrar a ordenacao (strict weak ordering).
 float Priority(const Vec3& pos, float radius, const Vec3& color, float intensity, const Vec3& cam) {
     const Vec3 d = pos - cam;
     const float edge = std::max(Length(d) - radius, 0.0f);
-    return intensity * MaxComponent(color) / (edge * edge + 1.0f);
+    const float p = intensity * MaxComponent(color) / (edge * edge + 1.0f);
+    return std::isfinite(p) ? p : 0.0f;
 }
 
 template <class T>
@@ -162,7 +166,7 @@ const FrameLightView& LightingSystem::BuildFrame(const FrameParams& p) {
 
     s.points.ForEach([&](const PointLightDesc& d) {
         if ((d.layerMask & p.layerMask) == 0) return;
-        s.rankedPoints.push_back({Priority(d.position, d.radius, d.color, d.intensity, p.cameraPosition), ToGpu(d, s.cfg.autoRadiusCutoff)});
+        s.rankedPoints.push_back({Priority(d.position, d.radius, d.color, d.intensity, p.cameraPosition), ToGpu(d, s.cfg.autoRadiusCutoff, p.preExposure)});
     });
     s.spots.ForEach([&](const SpotLightDesc& d) {
         if ((d.layerMask & p.layerMask) == 0) return;

@@ -474,12 +474,47 @@ static void TestTransferCache() {
     }
 }
 
+// Sombra de luz local (ponto/spot): RtLocalVisibility deve dar o mesmo resultado que um raio de forca bruta
+// ate a luz, com as mesmas regras de descarte (luz atras da superficie, alcance maior que maxDistance).
+static void TestLocalVisibility() {
+    DemoRng rng;
+    const auto tris = RandomSoup(1500, rng, 10.0f, 1.0f);
+    Bvh bvh; bvh.Build(tris, BvhBuild::BinnedSah);
+    const float bias = 2e-3f;
+    uint32_t mismatch = 0, lit = 0, shadowed = 0;
+    for (uint32_t i = 0; i < 3000; ++i) {
+        const Vec3 pos{rng.Range(-9, 9), rng.Range(-9, 9), rng.Range(-9, 9)};
+        const Vec3 n = Normalize({rng.Range(-1, 1), rng.Range(-1, 1), rng.Range(-1, 1)});
+        const Vec3 lightPos{rng.Range(-9, 9), rng.Range(-9, 9), rng.Range(-9, 9)};
+        const float maxD = rng.Range(1.0f, 25.0f);
+        const float vis = RtLocalVisibility(bvh, pos, n, lightPos, maxD, bias);
+        const Vec3 to = lightPos - pos;
+        const float d2 = Dot(to, to);
+        if (d2 <= bias * bias || d2 > maxD * maxD) { CHECK(vis == 1.0f); continue; }   // fora do alcance: sem sombra
+        const float d = std::sqrt(d2);
+        const Vec3 dir = to * (1.0f / d);
+        if (Dot(n, dir) <= 0.0f) { CHECK(vis == 0.0f); continue; }                      // luz atras da superficie
+        Ray r;
+        r.origin = pos + n * bias;
+        r.dir = dir;
+        r.tMax = d - bias;
+        Hit h;
+        const bool occluded = IntersectBruteForce(tris, r, h);
+        if (vis != (occluded ? 0.0f : 1.0f)) ++mismatch;
+        if (occluded) ++shadowed; else ++lit;
+    }
+    std::printf("  luz local: %u iluminados, %u sombreados, %u divergencias vs forca bruta\n", lit, shadowed, mismatch);
+    CHECK(mismatch == 0);
+    CHECK(lit > 50 && shadowed > 50);   // o teste precisa exercitar os dois lados
+}
+
 int main() {
     std::printf("[BVH: corretude vs forca bruta]\n");   TestSoupCorrectness();
     std::printf("[BVH: casos degenerados]\n");           TestDegenerate();
     std::printf("[BVH: qualidade, velocidade e limite de distancia]\n"); TestQualityAndSpeed();
     std::printf("[BVH: Refit]\n");                       TestRefit();
     std::printf("[Efeitos RT: AO, sombra, imagens]\n");  TestEffectsAndImages();
+    std::printf("[Efeitos RT: sombra de luz local]\n");  TestLocalVisibility();
     std::printf("[PRT: ray tracing com cache]\n");       TestTransferCache();
     if (g_failures) { std::printf("%d FALHA(S)\n", g_failures); return 1; }
     std::printf("OK\n");
